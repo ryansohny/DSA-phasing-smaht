@@ -24,6 +24,9 @@ THREADS = int(config.get("threads", 39))
 MOSDEPTH_THREADS = min(4, THREADS)
 
 DEFAULT_ENV = "envs/env.yml"
+# Dedicated env for the modkit mCG rule (ont-modkit 0.6.3 + htslib); see
+# envs/modkit.yml for why it is kept separate from env.yml.
+MODKIT_ENV = "envs/modkit.yml"
 
 # ---- import the standalone tool (hyphenated filename) -----------------------
 _script = os.path.join(workflow.basedir, "scripts", "merge-by-tissue-pacbio-n-extract-mcg.py")
@@ -245,7 +248,7 @@ rule modkit_mcg_tissue:
             )
         ),
     conda:
-        DEFAULT_ENV
+        MODKIT_ENV
     threads: THREADS
     resources:
         runtime=24 * 60,

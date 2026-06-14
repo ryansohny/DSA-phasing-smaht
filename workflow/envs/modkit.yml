@@ -1,0 +1,11 @@
+name: dsa-phasing-modkit
+# Dedicated env for the ONT modkit mCG rule (modkit_mcg_tissue). Kept separate
+# from env.yml because modkit needs only itself + bgzip/tabix (htslib), and the
+# main env.yml pins fibertools-rs, whose libdeflate cap conflicts with htslib
+# 1.23.1 (and blocks an ont-modkit 0.6.3 solve there).
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::ont-modkit==0.6.3
+  - bioconda::htslib==1.23.1
