@@ -96,3 +96,41 @@ grep -q '^#SBATCH --job-name=merge_all' "$u" || { echo "FAIL: unified job-name w
 grep -q 'SMHT005-blood-minimap2_2.31_DSA.aligned.sorted.cram' "$u" || { echo "FAIL: unified missing 3A merge" >&2; exit 1; }
 grep -q 'SMHT005-liver-minimap2_2.31_DSA.aligned.sorted.cram' "$u" || { echo "FAIL: unified missing 3I copy" >&2; exit 1; }
 echo "PASS: unified SLURM script contains all groups"
+
+# --- modkit_mcg_commands: ONT CpG extraction command sequence ----------------
+python - "$script" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("m", sys.argv[1])
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+
+cmds = mod.modkit_mcg_commands("/out/DONOR-blood-minimap2_2.31_DSA.aligned.sorted.cram", "/dsa.fa", 16)
+flat = [" ".join(c) for c in cmds]
+
+assert flat[0] == "mkdir -p /out/mCG", flat[0]
+# pileup: strand-combined CpG bedMethyl with both mods, uncompressed .bed, logged
+assert flat[1] == (
+    "modkit pileup --threads 16 "
+    "--log-filepath /out/mCG/DONOR-blood-minimap2_2.31_DSA.aligned.sorted.modkit.log "
+    "--header --combine-strands --cpg --modified-bases 5mC 5hmC "
+    "--reference /dsa.fa "
+    "/out/DONOR-blood-minimap2_2.31_DSA.aligned.sorted.cram "
+    "/out/mCG/DONOR-blood-minimap2_2.31_DSA.aligned.sorted.bed"
+), flat[1]
+# bigWig tracks use --sizes <dsa>.fai and run on the UNCOMPRESSED bed
+assert flat[2] == (
+    "modkit bedmethyl tobigwig --nthreads 16 --sizes /dsa.fa.fai --mod-codes m "
+    "/out/mCG/DONOR-blood-minimap2_2.31_DSA.aligned.sorted.bed "
+    "/out/mCG/DONOR-blood-minimap2_2.31_DSA.aligned.sorted.mCG.bw"
+), flat[2]
+assert flat[3] == (
+    "modkit bedmethyl tobigwig --nthreads 16 --sizes /dsa.fa.fai --mod-codes h "
+    "/out/mCG/DONOR-blood-minimap2_2.31_DSA.aligned.sorted.bed "
+    "/out/mCG/DONOR-blood-minimap2_2.31_DSA.aligned.sorted.hmCG.bw"
+), flat[3]
+# bgzip happens AFTER both bigWigs; tabix indexes the compressed bed
+assert flat[4] == "bgzip /out/mCG/DONOR-blood-minimap2_2.31_DSA.aligned.sorted.bed", flat[4]
+assert flat[5] == "tabix -p bed /out/mCG/DONOR-blood-minimap2_2.31_DSA.aligned.sorted.bed.gz", flat[5]
+assert len(flat) == 6, f"expected 6 commands, got {len(flat)}"
+print("OK")
+PY
+echo "PASS: modkit_mcg_commands sequence correct"

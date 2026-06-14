@@ -216,6 +216,70 @@ def mcg_commands(merged_cram, dsa, threads, bamtocpg):
     ]
 
 
+def modkit_mcg_commands(merged_cram, dsa, threads):
+    """modkit CpG (mCG) extraction for an ONT merged CRAM.
+
+    Produces a strand-combined CpG bedMethyl with both 5mC ('m') and 5hmC ('h')
+    rows, two bigWig tracks (5mC, 5hmC), then bgzip+tabix the bed. The bigWig
+    conversions read the UNCOMPRESSED bed, so they must run before bgzip.
+    modkit/bgzip/tabix are provided by the conda env (no binary path needed).
+    """
+    parent = Path(merged_cram).parent
+    mcg_dir = parent / "mCG"
+    base = Path(merged_cram).name.replace(".cram", "")
+    bed = mcg_dir / f"{base}.bed"
+    log = mcg_dir / f"{base}.modkit.log"
+    return [
+        ["mkdir", "-p", str(mcg_dir)],
+        [
+            "modkit",
+            "pileup",
+            "--threads",
+            str(threads),
+            "--log-filepath",
+            str(log),
+            "--header",
+            "--combine-strands",
+            "--cpg",
+            "--modified-bases",
+            "5mC",
+            "5hmC",
+            "--reference",
+            dsa,
+            merged_cram,
+            str(bed),
+        ],
+        [
+            "modkit",
+            "bedmethyl",
+            "tobigwig",
+            "--nthreads",
+            str(threads),
+            "--sizes",
+            f"{dsa}.fai",
+            "--mod-codes",
+            "m",
+            str(bed),
+            str(mcg_dir / f"{base}.mCG.bw"),
+        ],
+        [
+            "modkit",
+            "bedmethyl",
+            "tobigwig",
+            "--nthreads",
+            str(threads),
+            "--sizes",
+            f"{dsa}.fai",
+            "--mod-codes",
+            "h",
+            str(bed),
+            str(mcg_dir / f"{base}.hmCG.bw"),
+        ],
+        ["bgzip", str(bed)],
+        ["tabix", "-p", "bed", str(bed) + ".gz"],
+    ]
+
+
 def group_commands(entry, threads, *, mosdepth, mcg, bamtocpg, skip_merge=False):
     """Full command sequence for one group: merge/copy, then optional mosdepth and
     mCG extraction on the resulting merged CRAM. With skip_merge, the merge/copy
