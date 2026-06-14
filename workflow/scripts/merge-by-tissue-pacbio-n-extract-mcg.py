@@ -221,8 +221,9 @@ def modkit_mcg_commands(merged_cram, dsa, threads):
 
     Produces a strand-combined CpG bedMethyl with both 5mC ('m') and 5hmC ('h')
     rows, two bigWig tracks (5mC, 5hmC), then bgzip+tabix the bed. The bigWig
-    conversions read the UNCOMPRESSED bed, so they must run before bgzip.
-    modkit/bgzip/tabix are provided by the conda env (no binary path needed).
+    conversions read the UNCOMPRESSED bed (so they run before bgzip) and only
+    consider rows with valid_coverage (bedMethyl column 10) >= 4; the bgzip'd
+    bed keeps every row. modkit/bgzip/tabix come from the conda env.
     """
     parent = Path(merged_cram).parent
     mcg_dir = parent / "mCG"
@@ -250,6 +251,10 @@ def modkit_mcg_commands(merged_cram, dsa, threads):
             str(bed),
         ],
         [
+            "awk",
+            "'!/^#/ && $10>=4'",
+            str(bed),
+            "|",
             "modkit",
             "bedmethyl",
             "tobigwig",
@@ -259,10 +264,14 @@ def modkit_mcg_commands(merged_cram, dsa, threads):
             f"{dsa}.fai",
             "--mod-codes",
             "m",
-            str(bed),
+            "-",
             str(mcg_dir / f"{base}.mCG.bw"),
         ],
         [
+            "awk",
+            "'!/^#/ && $10>=4'",
+            str(bed),
+            "|",
             "modkit",
             "bedmethyl",
             "tobigwig",
@@ -272,7 +281,7 @@ def modkit_mcg_commands(merged_cram, dsa, threads):
             f"{dsa}.fai",
             "--mod-codes",
             "h",
-            str(bed),
+            "-",
             str(mcg_dir / f"{base}.hmCG.bw"),
         ],
         ["bgzip", str(bed)],

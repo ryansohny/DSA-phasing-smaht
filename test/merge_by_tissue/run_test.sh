@@ -116,15 +116,16 @@ assert flat[1] == (
     "/out/DONOR-blood-minimap2_2.31_DSA.aligned.sorted.cram "
     "/out/mCG/DONOR-blood-minimap2_2.31_DSA.aligned.sorted.bed"
 ), flat[1]
-# bigWig tracks use --sizes <dsa>.fai and run on the UNCOMPRESSED bed
+# bigWig tracks: only valid_coverage (col 10) >= 4 rows, fed via stdin (-),
+# --sizes <dsa>.fai, reading the UNCOMPRESSED bed before bgzip
 assert flat[2] == (
-    "modkit bedmethyl tobigwig --nthreads 16 --sizes /dsa.fa.fai --mod-codes m "
-    "/out/mCG/DONOR-blood-minimap2_2.31_DSA.aligned.sorted.bed "
+    "awk '!/^#/ && $10>=4' /out/mCG/DONOR-blood-minimap2_2.31_DSA.aligned.sorted.bed | "
+    "modkit bedmethyl tobigwig --nthreads 16 --sizes /dsa.fa.fai --mod-codes m - "
     "/out/mCG/DONOR-blood-minimap2_2.31_DSA.aligned.sorted.mCG.bw"
 ), flat[2]
 assert flat[3] == (
-    "modkit bedmethyl tobigwig --nthreads 16 --sizes /dsa.fa.fai --mod-codes h "
-    "/out/mCG/DONOR-blood-minimap2_2.31_DSA.aligned.sorted.bed "
+    "awk '!/^#/ && $10>=4' /out/mCG/DONOR-blood-minimap2_2.31_DSA.aligned.sorted.bed | "
+    "modkit bedmethyl tobigwig --nthreads 16 --sizes /dsa.fa.fai --mod-codes h - "
     "/out/mCG/DONOR-blood-minimap2_2.31_DSA.aligned.sorted.hmCG.bw"
 ), flat[3]
 # bgzip happens AFTER both bigWigs; tabix indexes the compressed bed
