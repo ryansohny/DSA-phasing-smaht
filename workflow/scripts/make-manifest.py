@@ -171,8 +171,8 @@ def build_rows(input_tsv, lookups):
                 "sample": sample,
                 "dsa": dsa,
                 "bam": cram,
-                "h1_tag": "h1",
-                "h2_tag": "h2",
+                "h1_tag": "haplotype1",
+                "h2_tag": "haplotype2",
                 "platform": meta["platform_class"],
                 "fiber-seq": "true" if meta["fiber_seq"] else "false",
             }
