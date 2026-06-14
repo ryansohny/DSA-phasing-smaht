@@ -45,6 +45,8 @@ grep -q 'mosdepth_tissue' <<<"$out" || { echo "FAIL: pacbio no mosdepth"      >&
 grep -q 'mcg_tissue'      <<<"$out" || { echo "FAIL: pacbio no mcg_tissue"    >&2; echo "$out" >&2; exit 1; }
 grep -q 'SMHT005-blood-minimap2_2.31_DSA.aligned.sorted.cram' <<<"$out" || { echo "FAIL: alias name" >&2; exit 1; }
 echo "PASS: PacBio plans merge + mosdepth + mCG"
+grep -q 'modkit_mcg_tissue' <<<"$out" && { echo "FAIL: pacbio must NOT plan modkit_mcg_tissue" >&2; echo "$out" >&2; exit 1; }
+echo "PASS: PacBio uses pb-CpG-tools, not modkit"
 
 # --- Case 1b: Fiber-seq tissue gets a separate Fiber-seq/ merge; WGS does not -
 grep -q 'merge_tissue_fiberseq' <<<"$out" || { echo "FAIL: no merge_tissue_fiberseq for fiber tissue" >&2; echo "$out" >&2; exit 1; }
@@ -52,13 +54,26 @@ grep -q 'Fiber-seq/SMHT005-liver-minimap2_2.31_DSA.aligned.sorted.cram' <<<"$out
 grep -q 'Fiber-seq/SMHT005-blood' <<<"$out" && { echo "FAIL: blood (WGS) must NOT get a Fiber-seq/ output" >&2; echo "$out" >&2; exit 1; }
 echo "PASS: Fiber-seq tissue gets a separate Fiber-seq/ merge; WGS tissue does not"
 
-# --- Case 2: ONT plans merge + mosdepth but NOT mCG --------------------------
+# --- Case 2: ONT plans merge + mosdepth + modkit mCG (not pb-CpG-tools) ------
 rm -f "$O"/*.cram "$O"/*.crai 2>/dev/null || true
 make_decode "ONT_PromethION24" "$tmp/ont.tsv"
 out=$(dry "$tmp/ont.tsv")
-grep -q 'mosdepth_tissue' <<<"$out" || { echo "FAIL: ont no mosdepth" >&2; echo "$out" >&2; exit 1; }
-grep -q 'mcg_tissue'      <<<"$out" && { echo "FAIL: ont must NOT plan mcg_tissue" >&2; echo "$out" >&2; exit 1; }
-echo "PASS: ONT plans merge + mosdepth, no mCG"
+grep -q 'mosdepth_tissue'   <<<"$out" || { echo "FAIL: ont no mosdepth"            >&2; echo "$out" >&2; exit 1; }
+grep -q 'modkit_mcg_tissue' <<<"$out" || { echo "FAIL: ont must plan modkit_mcg_tissue" >&2; echo "$out" >&2; exit 1; }
+# pb-CpG-tools rule is named 'mcg_tissue'; ensure it is NOT planned for ONT.
+# (anchor so the 'mcg_tissue' substring inside 'modkit_mcg_tissue' is not a match)
+grep -Eq '(^| )mcg_tissue( |$)' <<<"$out" && { echo "FAIL: ont must NOT plan pb-CpG mcg_tissue" >&2; echo "$out" >&2; exit 1; }
+grep -q 'SMHT005-blood-minimap2_2.31_DSA.aligned.sorted.bed.gz' <<<"$out" || { echo "FAIL: ont missing modkit bed.gz target" >&2; echo "$out" >&2; exit 1; }
+echo "PASS: ONT plans merge + mosdepth + modkit mCG"
+
+# ONT modkit command lines appear in the printed (-p) dry-run
+outp=$(pixi run snakemake -n -p --snakefile "$smk" \
+    --config decode="$tmp/ont.tsv" output_dir="$O" results_dir="$R" 2>&1)
+grep -q 'modkit pileup .*--combine-strands --cpg --modified-bases 5mC 5hmC' <<<"$outp" || { echo "FAIL: modkit pileup line missing/wrong" >&2; echo "$outp" >&2; exit 1; }
+grep -q 'modkit bedmethyl tobigwig .*--mod-codes m .*\.mCG\.bw'  <<<"$outp" || { echo "FAIL: 5mC bigWig line missing"  >&2; echo "$outp" >&2; exit 1; }
+grep -q 'modkit bedmethyl tobigwig .*--mod-codes h .*\.hmCG\.bw' <<<"$outp" || { echo "FAIL: 5hmC bigWig line missing" >&2; echo "$outp" >&2; exit 1; }
+grep -q 'tabix -p bed .*\.bed\.gz' <<<"$outp" || { echo "FAIL: tabix line missing" >&2; echo "$outp" >&2; exit 1; }
+echo "PASS: ONT modkit command lines correct"
 
 # --- Case 3: idempotency — merged present + inputs deleted => nothing to do ---
 make_decode "PacBio_Revio" "$tmp/pb.tsv"

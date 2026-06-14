@@ -1,5 +1,6 @@
-# Stage-2 workflow: per-tissue merge + mosdepth (+ PacBio mCG) of DSA-phasing
-# per-sample CRAMs. Standalone — invoke with its own --configfile, NOT include:d.
+# Stage-2 workflow: per-tissue merge + mosdepth + mCG (PacBio: pb-CpG-tools;
+# ONT: modkit) of DSA-phasing per-sample CRAMs. Standalone — invoke with its own
+# --configfile, NOT include:d.
 import os
 import re
 import sys
@@ -33,6 +34,7 @@ build_plan = _mod.build_plan
 merge_command = _mod.merge_command
 mosdepth_commands = _mod.mosdepth_commands
 mcg_commands = _mod.mcg_commands
+modkit_mcg_commands = _mod.modkit_mcg_commands
 BAMTOCPG = config.get("bamtocpg", _mod.DEFAULT_BAMTOCPG)
 
 
@@ -89,6 +91,11 @@ def mcg_bed(tissue):
     return os.path.join(OUTPUT_DIR, "mCG", base + ".combined.bed.gz")
 
 
+def modkit_mcg_bed(tissue):
+    base = os.path.basename(merged_cram(tissue))[: -len(".cram")]
+    return os.path.join(OUTPUT_DIR, "mCG", base + ".bed.gz")
+
+
 def cleaned_sentinel(tissue):
     return os.path.join(OUTPUT_DIR, f".{tissue}.cleaned")
 
@@ -110,6 +117,8 @@ for _t in GROUPS:
     TARGETS.append(mosdepth_summary(_t))
     if IS_PACBIO:
         TARGETS.append(mcg_bed(_t))
+    else:  # ONT: modkit CpG extraction
+        TARGETS.append(modkit_mcg_bed(_t))
     if _t in FIBER_GROUPS:
         TARGETS.append(fiber_cram(_t))
     if DELETE_ORIGINALS:
@@ -201,6 +210,39 @@ rule mcg_tissue:
         cmd=lambda wc: " && ".join(
             " ".join(c)
             for c in mcg_commands(merged_cram(wc.tissue), GROUPS[wc.tissue]["dsa"], THREADS, BAMTOCPG)
+        ),
+    conda:
+        DEFAULT_ENV
+    threads: THREADS
+    resources:
+        runtime=24 * 60,
+        mem_mb=THREADS * 1024,
+    shell:
+        "{params.cmd}"
+
+
+rule modkit_mcg_tissue:
+    input:
+        cram=lambda wc: merged_cram(wc.tissue),
+    output:
+        bed=os.path.join(
+            OUTPUT_DIR, "mCG", f"{DONOR}-{{tissue}}-{TOKEN}_DSA.aligned.sorted.bed.gz"
+        ),
+        tbi=os.path.join(
+            OUTPUT_DIR, "mCG", f"{DONOR}-{{tissue}}-{TOKEN}_DSA.aligned.sorted.bed.gz.tbi"
+        ),
+        mcg_bw=os.path.join(
+            OUTPUT_DIR, "mCG", f"{DONOR}-{{tissue}}-{TOKEN}_DSA.aligned.sorted.mCG.bw"
+        ),
+        hmcg_bw=os.path.join(
+            OUTPUT_DIR, "mCG", f"{DONOR}-{{tissue}}-{TOKEN}_DSA.aligned.sorted.hmCG.bw"
+        ),
+    params:
+        cmd=lambda wc: " && ".join(
+            " ".join(c)
+            for c in modkit_mcg_commands(
+                merged_cram(wc.tissue), GROUPS[wc.tissue]["dsa"], THREADS
+            )
         ),
     conda:
         DEFAULT_ENV
