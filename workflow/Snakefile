@@ -93,25 +93,22 @@ with open(config["manifest"]) as fh:
             existing["bam"].extend(bam_files)
 
 
-def has_fiberseq_m6a(bam_path, n_reads=100):
-    """True iff the input carries PacBio Fiber-seq m6A calls.
-
-    Either a `PN:fibertools-rs` @PG line (m6A called by `ft predict-m6a`), or,
-    failing that, an m6A entry (`A+a` / `T-a`) in the MM tag of any of the first
-    `n_reads` records: Revio ICS >= 13.3 (jasmine >= 2.3) calls m6A on the
-    instrument without leaving a fibertools @PG.
-    """
+def has_fibertools_pg(bam_path):
+    """True iff a @PG header line was written by fibertools-rs (ft predict-m6a)."""
     header = subprocess.run(
         ["samtools", "view", "-H", bam_path],
         check=True,
         capture_output=True,
         text=True,
     ).stdout
-    if any(
+    return any(
         line.startswith("@PG") and "PN:fibertools-rs" in line
         for line in header.splitlines()
-    ):
-        return True
+    )
+
+
+def first_read_tags(bam_path, n_reads=100):
+    """Optional-tag fields (SAM column 12+) of the first `n_reads` records."""
     ref = ["--reference", config["cram_reference"]] if config.get("cram_reference") else []
     proc = subprocess.Popen(
         ["samtools", "view", *ref, bam_path],
@@ -120,23 +117,43 @@ def has_fiberseq_m6a(bam_path, n_reads=100):
         text=True,
     )
     try:
-        for i, line in enumerate(proc.stdout):
-            if i >= n_reads:
+        reads = []
+        for line in proc.stdout:
+            reads.append(line.rstrip("\n").split("\t")[11:])
+            if len(reads) >= n_reads:
                 break
-            # Parse the MM field itself: QUAL can contain the bytes "A+a" too.
-            for field in line.rstrip("\n").split("\t")[11:]:
-                if field.startswith("MM:Z:") and any(
-                    mod.startswith(("A+a", "T-a")) for mod in field[5:].split(";")
-                ):
-                    return True
-        return False
     finally:
         proc.kill()
         proc.wait()
+    if not reads:
+        # Fail loudly: an unreadable input would otherwise look like "no nucleosomes".
+        raise ValueError(
+            f"Could not read any records from {bam_path!r} "
+            f"(CRAM input without a usable `cram_reference`?)"
+        )
+    return reads
+
+
+def has_m6a(reads):
+    """Any m6A entry (`A+a` / `T-a`) in an MM tag. Parses the MM field itself:
+    QUAL can contain the bytes "A+a" too. Revio ICS >= 13.3 (jasmine >= 2.3)
+    calls m6A on the instrument without leaving a fibertools @PG."""
+    return any(
+        f.startswith("MM:Z:") and any(m.startswith(("A+a", "T-a")) for m in f[5:].split(";"))
+        for tags in reads
+        for f in tags
+    )
+
+
+def has_nucleosomes(reads):
+    """Any nucleosome call (`ns` tag). `ft predict-m6a` <= 0.9 adds them; on-instrument
+    m6A and ft 0.13 predict-m6a do not, and `ft fire` needs them."""
+    return any(f.startswith("ns:B:") for tags in reads for f in tags)
 
 
 # Sanity check: PacBio samples marked fiber-seq=true must carry m6A calls (fibertools-rs
-# @PG, or on-instrument m6A MM tags) in every input BAM/CRAM. (ONT Fiber-seq inputs get their m6A from
+# @PG, or on-instrument m6A MM tags) in every input BAM/CRAM. Inputs without
+# nucleosome calls are recorded so the fire rule adds them first. (ONT Fiber-seq inputs get their m6A from
 # modkit inside the workflow, so they are not checked here.)
 _pb_fs_samples = [
     sm
@@ -149,8 +166,13 @@ if _pb_fs_samples and shutil.which("samtools") is None:
         "PacBio Fiber-seq inputs (fiber-seq=true)."
     )
 for _sm in _pb_fs_samples:
-    for _bam in MANIFEST[_sm]["bam"]:
-        if not has_fiberseq_m6a(_bam):
+    MANIFEST[_sm]["add_nuc"] = set()  # file indices whose input lacks nucleosomes
+    for _idx, _bam in enumerate(MANIFEST[_sm]["bam"]):
+        _reads = first_read_tags(_bam)
+        if not has_nucleosomes(_reads):
+            MANIFEST[_sm]["add_nuc"].add(_idx)
+            print(f"{_sm}: {_bam} has no nucleosome calls; fire will run ft add-nucleosomes first", file=sys.stderr)
+        if not (has_fibertools_pg(_bam) or has_m6a(_reads)):
             raise ValueError(
                 f"Sample {_sm}: fiber-seq=true (pacbio) but input {_bam!r} has no "
                 f"fibertools-rs @PG line and no m6A MM tags in its first reads "

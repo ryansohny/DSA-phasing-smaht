@@ -84,6 +84,11 @@ def get_fire_input(wc):
         return f"temp/{wc.sm}.{wc.file_idx}.dsa.cram"
 
 
+def needs_nucleosomes(wc):
+    """True iff this PacBio Fiber-seq input has no nucleosome calls (Snakefile load check)."""
+    return int(wc.file_idx) in MANIFEST[wc.sm].get("add_nuc", ())
+
+
 def get_crams_to_merge(wc):
     """Pick the per-file CRAM source for merge_sample based on Fiber-seq status."""
     if is_fiberseq(wc):

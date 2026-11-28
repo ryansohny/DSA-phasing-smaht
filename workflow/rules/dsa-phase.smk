@@ -163,9 +163,17 @@ rule fire:
         mem_mb=16 * 1024,
     params:
         use_ont=lambda wc: "--ont" if is_ont(wc) else "",
+        # PacBio inputs whose m6A came without nucleosomes (on-instrument m6A,
+        # ft >= 0.13 predict-m6a): call them here, since ft fire needs them.
+        add_nuc=lambda wc, input, threads: (
+            f"ft add-nucleosomes -u -t {threads} {config.get('ft_nuc_params', '')} {input.cram} - |"
+            if needs_nucleosomes(wc)
+            else ""
+        ),
+        fire_in=lambda wc, input: "-" if needs_nucleosomes(wc) else input.cram,
     shell:
         """
-        ft fire -u -t {threads} {params.use_ont} {input.cram} \
+        {params.add_nuc} ft fire -u -t {threads} {params.use_ont} {params.fire_in} \
             | samtools view -C -@ {threads} -T {input.dsa} \
                 --output-fmt-option embed_ref=1 \
                 --output-fmt-option store_md=1 \
