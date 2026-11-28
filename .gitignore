@@ -16,7 +16,16 @@ docs/superpowers/
 SMHT*_decode.tsv
 config/manifest_SMHT*.tbl
 config/config_SMHT*.yaml
+HG002*_decode.tsv
+config/input_HG002*.tsv
+config/manifest_HG002*.tbl
+config/config_HG002*.yaml
 
 # Python bytecode
 __pycache__/
 *.pyc
+
+# One-off sbatch logs, scratch decodes, dry-run logs
+_*_logs/
+_fiber_decodes/
+dryrun*.log
