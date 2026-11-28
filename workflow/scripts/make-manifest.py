@@ -3,7 +3,7 @@
 """Generate a DSA-phasing manifest.tbl (and a decoded metadata table) from a TSV
 of SMaHT CRAM rows.
 
-The input TSV has 4 tab-separated columns and no header:
+The input TSV is tab-separated with no header. SMaHT rows have 4 columns:
 
     CRAM    hg38_ref    DSA    output_dir
 
@@ -11,6 +11,15 @@ Each CRAM filename is decoded against the SMaHT lookup tables (assay, tissue,
 platform) bundled in the lookups directory. The platform and Fiber-seq status
 come from the platform+assay token in the filename (e.g. B004 = PacBio +
 Fiber-seq).
+
+Inputs whose names are not SMaHT names (e.g. raw PacBio `m84270_...bam`) take 7
+more columns that say what the filename cannot:
+
+    BAM  ref  DSA  output_dir  sample  donor  tissue_alias  platform  fiber-seq  h1_tag  h2_tag
+
+`sample` must be `<donor>-<tissue>[-...]` (stage 2 groups on its 2nd field);
+`ref` may be NA for unaligned BAMs. Rows sharing a sample become one sample
+whose BAMs stage 1 merges.
 """
 
 import logging
@@ -36,6 +45,9 @@ PLATFORM_CLASS = {
     "K": "illumina",  # Illumina_NextSeq2000
     "L": "pacbio",  # PacBio_SequelIIe
 }
+
+# Decode `platform` written for custom rows; merge-tissue.smk tests startswith("PacBio").
+PLATFORM_FULL = {"pacbio": "PacBio", "ont": "ONT", "illumina": "Illumina"}
 
 # Assay code that marks Fiber-seq (Assay_lookup.tsv).
 FIBERSEQ_ASSAY = "004"
@@ -148,23 +160,74 @@ def decode_sample(sample, lookups):
     }
 
 
+def custom_row(cram, reference, dsa, sample, donor, alias, platform, fiber, h1, h2):
+    """(manifest row, decode row) for a non-SMaHT input described by its columns."""
+    if platform not in PLATFORM_FULL:
+        raise ValueError(
+            f"Sample {sample!r}: platform {platform!r} not in {sorted(PLATFORM_FULL)}"
+        )
+    if fiber not in ("true", "false"):
+        raise ValueError(f"Sample {sample!r}: fiber-seq must be true/false, got {fiber!r}")
+    if len(sample.split("-")) < 2:
+        raise ValueError(
+            f"Sample {sample!r} must be '<donor>-<tissue>[-...]'; stage 2 takes the "
+            f"tissue from the 2nd dash-delimited field"
+        )
+    manifest = {
+        "sample": sample,
+        "dsa": dsa,
+        "bam": cram,
+        "h1_tag": h1,
+        "h2_tag": h2,
+        "platform": platform,
+        "fiber-seq": fiber,
+    }
+    decode = dict.fromkeys(DECODE_COLUMNS, "NA")
+    decode.update(
+        sample=sample,
+        donor=donor,
+        tissue_alias=alias,
+        platform=PLATFORM_FULL[platform],
+        assay="Fiber-seq" if fiber == "true" else "NA",
+        reference=reference,
+        dsa=dsa,
+        cram=cram,
+    )
+    return manifest, decode
+
+
 def build_rows(input_tsv, lookups):
-    """Parse the input TSV and decode each row. Returns (manifest, decode) lists."""
+    """Parse the input TSV and decode each row.
+
+    Returns (manifest rows, decode rows, the single reference, set of output_dirs).
+    """
     manifest_rows = []
     decode_rows = []
     references = set()
+    output_dirs = set()
 
-    df = pd.read_csv(input_tsv, sep="\t", header=None, dtype=str)
-    if df.shape[1] != 4:
-        raise ValueError(
-            f"Input {input_tsv} has {df.shape[1]} columns, expected 4 "
-            f"(CRAM, hg38_ref, DSA, output_dir)"
-        )
+    # Plain split, not pandas: rows are ragged (4 or 11) and pandas reads "NA" as NaN.
+    with open(input_tsv) as fh:
+        rows = [line.rstrip("\n").split("\t") for line in fh if line.strip()]
 
-    for cram, reference, dsa, _outdir in df.itertuples(index=False, name=None):
+    for fields in rows:
+        if len(fields) not in (4, 11):
+            raise ValueError(
+                f"Input row has {len(fields)} columns, expected 4 (SMaHT) or 11 "
+                f"(non-SMaHT; see module docstring): {fields}"
+            )
+        cram, reference, dsa, outdir = fields[:4]
+        if reference != "NA":
+            references.add(reference)
+        output_dirs.add(outdir)
+        if len(fields) == 11:
+            m, d = custom_row(cram, reference, dsa, *fields[4:])
+            manifest_rows.append(m)
+            decode_rows.append(d)
+            continue
+
         sample, aligner = sample_name_from_cram(cram)
         meta = decode_sample(sample, lookups)
-        references.add(reference)
 
         manifest_rows.append(
             {
@@ -203,7 +266,17 @@ def build_rows(input_tsv, lookups):
             f"The pipeline `cram_reference` is a single global value."
         )
 
-    return manifest_rows, decode_rows, references.pop() if references else None
+    # One decode row per sample: stage 2 resolves each row to the sample's single
+    # result CRAM, so repeated rows would merge that CRAM with itself.
+    by_sample = {}
+    for d in decode_rows:
+        if d["sample"] in by_sample:
+            by_sample[d["sample"]]["cram"] += "," + d["cram"]
+        else:
+            by_sample[d["sample"]] = d
+
+    reference = references.pop() if references else None
+    return manifest_rows, list(by_sample.values()), reference, output_dirs
 
 
 def main(
@@ -211,16 +284,22 @@ def main(
     *,
     manifest: Path = Path("manifest.tbl"),
     decode: Path = Path("decode.tsv"),
+    config: Path = Path("config.yaml"),
+    merge_config: Optional[Path] = None,
     lookup_dir: Optional[Path] = None,
     verbose: int = 0,
 ):
     """
-    Generate a DSA-phasing manifest.tbl and a decoded metadata table from a
-    4-column SMaHT CRAM TSV (CRAM, hg38_ref, DSA, output_dir).
+    Generate a DSA-phasing manifest.tbl, a decoded metadata table and a stage-1
+    config.yaml from a 4-column SMaHT CRAM TSV (CRAM, hg38_ref, DSA, output_dir).
 
     :param input_tsv: 4-column tab-separated input (no header)
     :param manifest: Output path for the pipeline manifest.tbl
     :param decode: Output path for the human-readable decoded metadata table
+    :param config: Output path for the stage-1 config.yaml (manifest path is
+        written as given, so pass it relative to where snakemake runs)
+    :param merge_config: Optional output path for the stage-2 (merge-tissue)
+        config; needs one donor and one output_dir across all input rows
     :param lookup_dir: Directory holding the lookup tables (defaults to bundled)
     :param verbose: Set the logging level of the function
     """
@@ -230,7 +309,16 @@ def main(
     logging.getLogger().setLevel(10 * (3 - verbose))
 
     lookups = load_lookups(lookup_dir or LOOKUP_DIR)
-    manifest_rows, decode_rows, reference = build_rows(input_tsv, lookups)
+    manifest_rows, decode_rows, reference, output_dirs = build_rows(
+        input_tsv, lookups
+    )
+    donors = {r["donor"] for r in decode_rows}
+    if merge_config is not None and (len(donors) != 1 or len(output_dirs) != 1):
+        raise ValueError(
+            f"--merge-config needs one donor and one output_dir (merge-tissue.smk "
+            f"runs per donor+platform); got donors {sorted(donors)}, "
+            f"output_dirs {sorted(output_dirs)}"
+        )
 
     pd.DataFrame(manifest_rows, columns=MANIFEST_COLUMNS).to_csv(
         manifest, sep="\t", index=False
@@ -239,16 +327,43 @@ def main(
         decode, sep="\t", index=False
     )
 
+    # Mirrors the hand-written config/config_<donor>_<platform>.yaml files.
+    lines = [
+        f"manifest: {manifest}",
+        "set-sm: true # change the sample names in the bam header to match the manifest",
+    ]
+    if any(r["platform"] == "ont" for r in manifest_rows):
+        lines.append('mm2_preset: "lr:hqae"')  # common.smk's ONT default is lr:hq
+    lines += [
+        "min_mapq: 1",
+        "reset_mapq: 60",
+        "reset_mapq_before: false",
+    ]
+    if reference is not None:  # None when every input is an unaligned BAM (ref NA)
+        lines.append(
+            f"cram_reference: {reference} # reference the input CRAMs were aligned to;"
+            " needed to decode CRAM -> FASTQ"
+        )
+    config.write_text("\n".join(lines) + "\n")
+
+    if merge_config is not None:
+        merge_config.write_text(
+            f"# Stage-2 (per-tissue merge + mosdepth + mCG) config for {donors.pop()}.\n"
+            f"# Run: pixi run snakemake --snakefile workflow/merge-tissue.smk \\\n"
+            f"#        --configfile {merge_config} --profile profiles/slurm-executor\n"
+            f"decode: {decode}\n"
+            f"output_dir: {output_dirs.pop()}\n"
+            "results_dir: results\n"
+            "delete_originals: false\n"
+            "threads: 40\n"
+        )
+        print(f"Wrote stage-2 config to {merge_config}.", file=sys.stderr)
+
     print(
-        f"Wrote {len(manifest_rows)} samples to {manifest} and {decode}.",
+        f"Wrote {len(manifest_rows)} samples to {manifest} and {decode}; "
+        f"config to {config}.",
         file=sys.stderr,
     )
-    if reference is not None:
-        print(
-            f"All inputs share one reference. Add to your config:\n"
-            f"    cram_reference: {reference}",
-            file=sys.stderr,
-        )
 
     return 0
 

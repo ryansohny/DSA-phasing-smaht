@@ -4,6 +4,6 @@ latency-wait: 60
 max-jobs-per-second: 50
 default-resources:
   - slurm_partition='cpu-g2'
-  - slurm_account='stergachislab'
+  - slurm_account='cpu-g2-stergachislab'
   - mem_mb=16096
   - runtime=320

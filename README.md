@@ -12,9 +12,8 @@ A Snakemake workflow for phasing long reads as well short reads using Donor-Spec
 - **Epigenomic annotations**: fibertools-rs FIRE calling; ONT modkit base modification calling + nucleosome detection
 - **Optional shared-reference realignment**: realign DSA-phased reads to a common reference for cross-sample comparison
 
-## Note for the Users (last updated: 05-29-2026)
-- For the alignment of the PacBio HiFi long-read sequencing data (Standard PacBio or Fiber-seq) to their own genome of origin (i.e., DSA), we use mimimap2 with `--preset lr:hqae`
-- For ONT alignment to the DSA, we are using `--preset lr:hq`, which is subjected to possible change in the near future after benchmarking.
+## Note for the Users (last updated: 08-18-2026)
+- For the alignment of the PacBio HiFi long-read sequencing data (Standard PacBio or Fiber-seq) and ONT (Standard ONT or UL-ONT) to their own genome of origin (i.e., DSA), we use mimimap2 with `--preset lr:hqae`
 
 ## Quick start
 
@@ -41,6 +40,62 @@ pixi run test
 ```
 
 ### Run on your data
+
+#### Recommended: generate the manifest and configs with `make-manifest.py`
+
+**1. Write an input TSV** (tab-separated, no header, one line per BAM/CRAM), e.g. `config/input_<NAME>.tsv`.
+
+SMaHT CRAMs need 4 columns (sample, tissue, platform and Fiber-seq status are decoded from the file name):
+
+```
+<cram>	<hg38_ref>	<DSA.fa>	<output_dir>
+```
+
+Other BAMs (e.g. raw PacBio `m84270_...hifi_reads.bam`) need 11 columns:
+
+```
+<bam>	NA	<ref.fa>	<output_dir>	<donor>-<tissue>	<donor>	<tissue>	pacbio|ont|illumina	true|false	<h1_tag>	<h2_tag>
+```
+
+- Rows with the same sample name become one sample; stage 1 merges their BAMs.
+- `output_dir` is where stage 2 writes its outputs, so use the same value on every row.
+- `NA` in column 2 is fine for unaligned BAMs.
+- Check that `h1_tag`/`h2_tag` really appear in the reference's contig names
+  (`cut -f1 ref.fa.fai | head`). If they don't, no read gets an `HP` tag, and there's no error.
+
+**2. Generate the manifest, the decode table and both configs.** This needs a Python with `pandas` and `defopt`, e.g. the workflow env:
+
+```bash
+python workflow/scripts/make-manifest.py config/input_<NAME>.tsv \
+  --manifest      config/manifest_<NAME>.tbl \
+  --decode        <NAME>_decode.tsv \
+  --config        config/config_<NAME>.yaml \
+  --merge-config  config/config_<NAME>_merge.yaml
+```
+
+- Leave out `--merge-config` when the input has more than one donor: stage 2 runs one donor at a time.
+- Look over the generated files before running, especially the `fiber-seq` column and `output_dir`.
+- The configs come with `min_mapq: 1`, `reset_mapq: 60`, `reset_mapq_before: false` and `threads: 40`.
+  To change them, edit the YAML afterwards. Re-running `make-manifest.py` overwrites the YAML without asking.
+
+**3. Run stage 1** (dry run first):
+
+```bash
+pixi run snakemake -n --configfile config/config_<NAME>.yaml --profile profiles/slurm-executor
+pixi run snakemake    --configfile config/config_<NAME>.yaml --profile profiles/slurm-executor
+```
+
+If a PacBio `fiber-seq=true` input is rejected at startup, it has no m6A calls yet (older
+Revio cells). Run `sbatch predict_m6a.sh <bam>` on it, then point the manifest at the `.m6a.bam` it writes.
+
+**4. Run stage 2** once stage 1 has finished. See [Stage 2](#stage-2-per-tissue-merge--coverage--mcg) for details.
+
+```bash
+pixi run snakemake -n --snakefile workflow/merge-tissue.smk --configfile config/config_<NAME>_merge.yaml --profile profiles/slurm-executor
+pixi run snakemake    --snakefile workflow/merge-tissue.smk --configfile config/config_<NAME>_merge.yaml --profile profiles/slurm-executor
+```
+
+#### Or write the manifest and config by hand
 
 1. Create a config file (see [config/README.md](config/README.md) for all options):
 
@@ -146,5 +201,5 @@ pixi run snakemake --snakefile workflow/merge-tissue.smk \
   --config delete_originals=true --profile profiles/slurm-executor
 ```
 
-Re-runs are idempotent: once a tissue's merged CRAM exists in `output_dir`, that
-group is skipped even if the per-sample inputs were deleted.
+Re-running is safe: if a tissue's merged CRAM is already in `output_dir`, that
+tissue is skipped, even if its per-sample CRAMs have since been deleted.

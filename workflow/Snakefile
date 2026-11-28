@@ -93,12 +93,13 @@ with open(config["manifest"]) as fh:
             existing["bam"].extend(bam_files)
 
 
-def has_fiberseq_pg(bam_path):
-    """True iff a @PG header line was written by fibertools-rs (ft predict-m6a).
+def has_fiberseq_m6a(bam_path, n_reads=100):
+    """True iff the input carries PacBio Fiber-seq m6A calls.
 
-    This is the PacBio Fiber-seq fingerprint: genuine Fiber-seq HiFi data is
-    m6A-called by `ft predict-m6a`, which stamps a `PN:fibertools-rs` @PG line.
-    Reads only the header (no reference needed).
+    Either a `PN:fibertools-rs` @PG line (m6A called by `ft predict-m6a`), or,
+    failing that, an m6A entry (`A+a` / `T-a`) in the MM tag of any of the first
+    `n_reads` records: Revio ICS >= 13.3 (jasmine >= 2.3) calls m6A on the
+    instrument without leaving a fibertools @PG.
     """
     header = subprocess.run(
         ["samtools", "view", "-H", bam_path],
@@ -106,14 +107,36 @@ def has_fiberseq_pg(bam_path):
         capture_output=True,
         text=True,
     ).stdout
-    return any(
+    if any(
         line.startswith("@PG") and "PN:fibertools-rs" in line
         for line in header.splitlines()
+    ):
+        return True
+    ref = ["--reference", config["cram_reference"]] if config.get("cram_reference") else []
+    proc = subprocess.Popen(
+        ["samtools", "view", *ref, bam_path],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
     )
+    try:
+        for i, line in enumerate(proc.stdout):
+            if i >= n_reads:
+                break
+            # Parse the MM field itself: QUAL can contain the bytes "A+a" too.
+            for field in line.rstrip("\n").split("\t")[11:]:
+                if field.startswith("MM:Z:") and any(
+                    mod.startswith(("A+a", "T-a")) for mod in field[5:].split(";")
+                ):
+                    return True
+        return False
+    finally:
+        proc.kill()
+        proc.wait()
 
 
-# Sanity check: PacBio samples marked fiber-seq=true must carry the fibertools-rs
-# @PG signature in every input BAM/CRAM. (ONT Fiber-seq inputs get their m6A from
+# Sanity check: PacBio samples marked fiber-seq=true must carry m6A calls (fibertools-rs
+# @PG, or on-instrument m6A MM tags) in every input BAM/CRAM. (ONT Fiber-seq inputs get their m6A from
 # modkit inside the workflow, so they are not checked here.)
 _pb_fs_samples = [
     sm
@@ -127,10 +150,11 @@ if _pb_fs_samples and shutil.which("samtools") is None:
     )
 for _sm in _pb_fs_samples:
     for _bam in MANIFEST[_sm]["bam"]:
-        if not has_fiberseq_pg(_bam):
+        if not has_fiberseq_m6a(_bam):
             raise ValueError(
                 f"Sample {_sm}: fiber-seq=true (pacbio) but input {_bam!r} has no "
-                f"fibertools-rs @PG line (expected from `ft predict-m6a`). "
+                f"fibertools-rs @PG line and no m6A MM tags in its first reads "
+                f"(run `ft predict-m6a` on it first). "
                 f"If this is not Fiber-seq data, set fiber-seq=false in the manifest."
             )
 

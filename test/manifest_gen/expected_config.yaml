@@ -1,0 +1,7 @@
+manifest: @TMP@/manifest.tbl
+set-sm: true # change the sample names in the bam header to match the manifest
+mm2_preset: "lr:hqae"
+min_mapq: 1
+reset_mapq: 60
+reset_mapq_before: false
+cram_reference: /ref/hg38.analysisSet.fa # reference the input CRAMs were aligned to; needed to decode CRAM -> FASTQ

@@ -1,0 +1,8 @@
+# Stage-2 (per-tissue merge + mosdepth + mCG) config for SMHT005.
+# Run: pixi run snakemake --snakefile workflow/merge-tissue.smk \
+#        --configfile @TMP@/merge.yaml --profile profiles/slurm-executor
+decode: @TMP@/decode.tsv
+output_dir: /out/SMHT005
+results_dir: results
+delete_originals: false
+threads: 40

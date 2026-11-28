@@ -140,6 +140,15 @@ def bam_header_sm_settings(wc):
         return ""
 
 
+def pg_carry(wc, input):
+    """`samtools reheader` invocation that re-splices input.bam's @PG chain.
+
+    See workflow/scripts/carry-pg.py for why the IDs need collision handling.
+    """
+    script = workflow.source_path("../scripts/carry-pg.py")
+    return f'samtools reheader -P -c "python {script} {input.bam}" -'
+
+
 def read_assignment_result():
     if config.get("keep_read_assignments", False):
         return "results/{sm}/{sm}.{file_idx}.assignments.tsv.gz"

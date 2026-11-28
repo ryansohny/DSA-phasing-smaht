@@ -33,15 +33,17 @@ rule align:
         sample=bam_header_sm_settings,
         mm2_preset=get_mm2_preset,
         mm2_extra_opts=config.get("mm2_extra_options", ""),
+        pg_carry=pg_carry,
     threads: MAX_THREADS
     shell:
         "minimap2"
         " -t {threads}"
-        " --secondary=no -I 8G --eqx --MD -Y -y"
+        " --secondary=no -I 8G --eqx --cs -Y -y"
         " -ax {params.mm2_preset}"
         " {params.mm2_extra_opts}"
         " {input.dsa} {input.fastq}"
         " | rb add-rg -u {params.sample} -t {threads} {input.bam}"
+        " | {params.pg_carry}"
         " > {output.bam}"
 
 
@@ -112,6 +114,11 @@ rule haplotag_and_sort:
         " {params.reset_mapq} {params.reset_mapq_before}"
         " | samtools sort -u -@ {threads} -m {params.sort_memory}G"
         " -T temp/{wildcards.sm}.{wildcards.file_idx}.sort"
+        # minimap2 runs with --cs instead of --MD (they are mutually exclusive),
+        # so no record carries MD and store_md=1 has nothing to keep. calmd
+        # computes it here; -Q suppresses a per-read NM-mismatch warning that
+        # would otherwise flood the log on a multi-million-read cell.
+        " | samtools calmd -Q -u - {input.dsa}"
         " | samtools view -C -@ {threads} -T {input.dsa}"
         "  --output-fmt-option embed_ref=1"
         "  --output-fmt-option store_md=1"
@@ -263,17 +270,20 @@ rule realign_to_shared_ref:
         sample=bam_header_sm_settings,
         mm2_preset="'lr:hq'",  # shared-ref realignment always uses lr:hq
         mm2_extra_opts=config.get("mm2_extra_options", ""),
+        pg_carry=pg_carry,
     threads: MAX_THREADS
     shell:
         "mkdir -p temp && minimap2"
         " -t {threads}"
-        " --secondary=no -I 8G --eqx --MD -Y -y"
+        " --secondary=no -I 8G --eqx --cs -Y -y"
         " -ax {params.mm2_preset}"
         " {params.mm2_extra_opts}"
         ' {input.ref} <(samtools fastq -@ {threads} -T "*" {input.bam})'
         " | rb add-rg -u {params.sample} -t {threads} {input.bam}"
+        " | {params.pg_carry}"
         " | samtools sort -u -@ {threads} -m {params.sort_memory}G"
         " -T temp/{wildcards.sm}.shared.sort"
+        " | samtools calmd -Q -u - {input.ref}"  # see rule haplotag_and_sort
         " | samtools view -C -@ {threads} -T {input.ref}"
         "  --output-fmt-option embed_ref=1"
         "  --output-fmt-option store_md=1"
